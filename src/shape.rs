@@ -91,7 +91,7 @@ pub struct ShapeBuffer {
     shape_plan_cache: VecDeque<(fontdb::ID, harfrust::ShapePlan)>,
 
     /// Buffer for holding unicode text.
-    harfrust_buffer: Option<harfrust::UnicodeBuffer>,
+    harfrust_buffer: Option<harfrust::Buffer>,
 
     /// Temporary buffers for scripts.
     scripts: Vec<Script>,
@@ -164,11 +164,9 @@ fn shape_fallback(
         ));
     }
 
-    let language = buffer.language();
-    let key = harfrust::ShapePlanKey::new(Some(buffer.script()), buffer.direction())
+    let key = harfrust::ShapePlanKey::new(font.shaper_font(), buffer.script(), buffer.direction())
         .features(&rb_font_features)
-        .instance(Some(font.shaper_instance()))
-        .language(language.as_ref());
+        .language(buffer.language());
 
     let shape_plan = match scratch
         .shape_plan_cache
@@ -178,10 +176,10 @@ fn shape_fallback(
         Some((_font_id, plan)) => plan,
         None => {
             let plan = harfrust::ShapePlan::new(
-                font.shaper(),
+                font.shaper_font(),
                 buffer.direction(),
-                Some(buffer.script()),
-                buffer.language().as_ref(),
+                buffer.script(),
+                buffer.language(),
                 &rb_font_features,
             );
             if scratch.shape_plan_cache.len() >= NUM_SHAPE_PLANS {
@@ -196,11 +194,19 @@ fn shape_fallback(
         }
     };
 
-    let glyph_buffer = font
-        .shaper()
-        .shape_with_plan(shape_plan, buffer, &rb_font_features);
-    let glyph_infos = glyph_buffer.glyph_infos();
-    let glyph_positions = glyph_buffer.glyph_positions();
+    let shaped = harfrust::shape(
+        &harfrust::ShaperFont::new(font.shaper_font()),
+        &mut buffer,
+        harfrust::ShapeOptions::new()
+            .plan(Some(shape_plan))
+            .features(&rb_font_features),
+    );
+    if let Err(err) = shaped {
+        log::warn!("failed to shape {run:?}: {err}");
+        buffer.clear();
+    }
+    let glyph_infos = buffer.glyph_infos();
+    let glyph_positions = buffer.glyph_positions();
 
     let mut missing = Vec::new();
     glyphs.reserve(glyph_infos.len());
@@ -266,7 +272,8 @@ fn shape_fallback(
     }
 
     // Restore the buffer to save an allocation.
-    scratch.harfrust_buffer = Some(glyph_buffer.clear());
+    buffer.reset();
+    scratch.harfrust_buffer = Some(buffer);
 
     missing
 }
